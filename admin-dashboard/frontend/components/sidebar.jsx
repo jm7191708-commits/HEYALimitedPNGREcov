@@ -1,5 +1,11 @@
 // Sidebar nav with brand mark and settings link.
-function Sidebar({ view, setView, counts }) {
+function Sidebar({ view, setView: changeView, counts, mobileOpen = false, onMobileClose }) {
+  /* on small screens the sidebar is a slide-out drawer: close it after navigating */
+  const setView = (id) => {
+    changeView(id);
+    if (onMobileClose) onMobileClose();
+  };
+
   const items = [
     { id: "dashboard", label: "Dashboard", Icon: I.Home },
     { id: "employers", label: "Employers", Icon: I.Building, count: counts.employers },
@@ -15,13 +21,14 @@ function Sidebar({ view, setView, counts }) {
   ];
 
   return (
-    <aside className="sidebar">
+    <aside className={"sidebar" + (mobileOpen ? " is-open" : "")} id="dashboard-sidebar">
       <div className="brand">
         <img className="brand-mark" src="/imgs/heya-h-mark.svg" alt="" />
         <div className="brand-text">
           <div className="brand-name">HEYA</div>
           <div className="brand-sub">Talent Solutions</div>
         </div>
+        <button type="button" className="icon-btn sidebar-close" onClick={onMobileClose} aria-label="Close menu">✕</button>
       </div>
 
       <div className="nav-section">Workspace</div>

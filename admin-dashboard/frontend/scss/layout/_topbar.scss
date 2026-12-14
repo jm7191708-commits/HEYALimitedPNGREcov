@@ -363,3 +363,27 @@
   font-size: var(--fs-2xs);
   color: var(--muted-2);
 }
+
+/* ===== Responsive topbar ===== */
+@media (max-width: 900px) {
+  .topbar { padding: 10px 16px; gap: 8px; }
+  .crumbs { min-width: 0; overflow: hidden; }
+  .crumbs > span,
+  .crumbs__sep { display: none; }          /* keep just the current page name */
+  .crumbs b { overflow: hidden; text-overflow: ellipsis; }
+  .topbar .searchbar { margin: 0; min-width: 0; }
+  .topbar .searchbar .kbd { display: none; }
+  .topbar-actions { gap: 4px; }
+}
+@media (max-width: 560px) {
+  /* search collapses to its icon so page name + actions keep their space */
+  .topbar .searchbar {
+    flex: 0 0 38px;
+    width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .topbar .searchbar input { flex: 0 0 0; width: 0; opacity: 0; }
+  .topbar .searchbar:focus-within { flex: 1 1 auto; width: auto; padding: 0 8px 0 14px; }
+  .topbar .searchbar:focus-within input { flex: 1 1 auto; width: auto; opacity: 1; }
+}

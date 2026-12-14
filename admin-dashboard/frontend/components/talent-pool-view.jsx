@@ -6,6 +6,14 @@ function isTalentStale(talent) {
   return daysSince > 180;
 }
 
+/* short "14 Dec 2026" label for the talent card footer */
+function formatTalentCardDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
 function TalentPoolView({ talents = [], onUpdate, onDelete, onBulkDelete, onAdd, onEditingChange, pendingRefreshCount = 0, onApplyPendingRefresh, positions = [] }) {
   const [activeId, setActiveId] = React.useState(null);
   const [search, setSearch] = React.useState("");
@@ -161,22 +169,27 @@ function TalentPoolView({ talents = [], onUpdate, onDelete, onBulkDelete, onAdd,
                 onDelete={(event) => { event.stopPropagation(); deleteOne(talent); }}
               />
             </div>
-            <div className="head">
-              <div className="avatar tone-c">{initialsFor(talent.name)}</div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="name">{talent.name}</div>
-                <div className="title">{talent.title}</div>
+            <div className="head talent-card__head">
+              <div className="avatar tone-c talent-card__avatar">{initialsFor(talent.name)}</div>
+              <div className="talent-card__identity" style={{ flex: 1, minWidth: 0 }}>
+                <div className="name" title={talent.name}>{talent.name}</div>
+                <div className="title" title={talent.title}>{talent.title}</div>
               </div>
             </div>
             <div className="talent-meta">
-              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{talent.location || "Location not provided"}</span>
-              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}> / {talent.yearsExperienceLabel || "Experience not provided"}</span>
+              <span className="mono talent-meta__item" title={talent.location || ""}>{talent.location || "Location not provided"}</span>
+              <span className="mono talent-meta__item">{talent.yearsExperienceLabel || "Experience not provided"}</span>
             </div>
-            <div className="body">{talent.headline}</div>
+            {talent.headline && <div className="body talent-card__summary">{talent.headline}</div>}
             <div className="skills">
-              {(talent.skills || []).slice(0, 3).map((skill) => <span key={skill} className="tag-pill tag-needs-review">{skill}</span>)}
-              {(talent.tags || []).slice(0, 2).map((tag) => <span key={tag} className="tag-pill talent-tag-pill">{tag}</span>)}
+              {(talent.skills || []).slice(0, 3).map((skill) => <span key={skill} className="tag-pill tag-needs-review" title={skill}>{skill}</span>)}
+              {(talent.skills || []).length > 3 && <span className="tag-pill talent-more-pill">+{talent.skills.length - 3}</span>}
+              {(talent.tags || []).slice(0, 2).map((tag) => <span key={tag} className="tag-pill talent-tag-pill" title={tag}>{tag}</span>)}
               {isTalentStale(talent) && <span className="tag-pill talent-stale-pill">Stale</span>}
+            </div>
+            <div className="talent-card__foot">
+              <span className="mono">{formatTalentCardDate(talent.createdAt) ? `Added ${formatTalentCardDate(talent.createdAt)}` : "Talent pool"}</span>
+              <span className={"mono talent-card__cv" + (talent.cvFile ? " has-cv" : "")}>{talent.cvFile ? "CV attached" : "No CV"}</span>
             </div>
           </div>
         ))}

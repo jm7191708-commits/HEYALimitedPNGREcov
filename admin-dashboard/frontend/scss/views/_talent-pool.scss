@@ -92,3 +92,166 @@
 
 .menu-sep { height: 1px; background: var(--line, var(--c-danger-soft)); margin: 6px 0; }
 .menu-item.danger:hover { background: var(--danger-soft, var(--c-danger-soft)); }
+
+/* ===== Talent Pool — card grid layout clean-up =====
+   Builds on the base .talent-grid / .talent-card rules in _jobs-talent.scss.
+   Goals: no text spilling out of a card, no overlapping controls, equal-height
+   rows with a consistent internal rhythm, and readable meta on narrow cards. */
+.talent-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+.talent-card {
+  padding: 16px;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;           /* nothing can paint outside the card border */
+}
+/* keep the open ⋯ menu visible while it is in use */
+.talent-card:has(.talent-card-actions .menu) { overflow: visible; z-index: 5; }
+
+/* Controls (select checkbox + ⋯ menu) float in the top-right corner instead of
+   reserving an empty row above the name. */
+.talent-card__controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  min-height: 0;
+  gap: 6px;
+  z-index: 3;
+}
+.talent-card__select-wrap:empty { display: none; }
+.talent-card__controls .icon-btn { width: 28px; height: 28px; }
+
+/* Header: avatar + identity, with room kept clear for the corner controls */
+.talent-card .talent-card__head {
+  align-items: flex-start;
+  gap: 12px;
+  padding-right: 32px;
+  min-width: 0;
+}
+.talent-card:has(.talent-select) .talent-card__head { padding-right: 64px; }
+.talent-card .talent-card__avatar {
+  width: 40px; height: 40px;
+  font-size: var(--fs-sm);
+  flex: none;
+}
+.talent-card__identity { display: flex; flex-direction: column; gap: 2px; }
+.talent-card .talent-card__identity .name,
+.talent-card .talent-card__identity .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;    /* breaks very long single words / emails */
+}
+.talent-card .talent-card__identity .name { line-height: 1.3; }
+.talent-card .talent-card__identity .title { line-height: 1.4; }
+
+/* Location / experience row */
+.talent-card .talent-meta {
+  margin-top: 0;              /* replaces the old -4px pull that caused overlap */
+  flex-wrap: nowrap;          /* one tidy line; each item truncates instead */
+  gap: 0;
+  min-width: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line-2);
+}
+.talent-meta__item {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.talent-meta__item + .talent-meta__item::before {
+  content: "·";
+  margin: 0 8px;
+  color: var(--muted-2);
+}
+
+/* Summary: clamp to three lines so one long note can't stretch the whole row */
+.talent-card .talent-card__summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+/* Skill / tag pills wrap neatly and truncate instead of overflowing */
+.talent-card .skills { gap: 6px; min-width: 0; }
+.talent-card .skills .tag-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  line-height: 1.4;
+}
+.talent-card .skills:empty { display: none; }
+.talent-more-pill { background: var(--chip); color: var(--muted); }
+
+/* Footer pinned to the bottom so rows line up */
+.talent-card__foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-2);
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  min-width: 0;
+}
+.talent-card__foot > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.talent-card__cv { flex: none; }
+.talent-card__cv.has-cv { color: var(--c-success); }
+.talent-card__cv.has-cv::before { content: "● "; }
+
+/* Toolbar: let search + filter wrap on narrow widths instead of squeezing */
+.talent-toolbar { flex-wrap: wrap; }
+.talent-toolbar .searchbar { min-width: min(100%, 240px); }
+
+@media (max-width: 640px) {
+  .talent-grid { gap: 12px; }
+  .talent-toolbar .ifield { width: 100% !important; }
+}
+
+/* ===== Talent Pool — simple glossy card finish =====
+   A soft light-to-paper gradient, a thin highlight along the top edge and a
+   diagonal sheen. Colours come from the theme, so every theme keeps working. */
+.talent-card {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.95) 0%, rgb(255 255 255 / 0) 48%),
+    linear-gradient(180deg, var(--paper) 0%, color-mix(in srgb, var(--ink-2) 7%, var(--paper)) 100%);
+  border-color: color-mix(in srgb, var(--ink-2) 14%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 1px 2px rgb(15 23 42 / 0.05),
+    0 6px 18px -10px rgb(15 23 42 / 0.18);
+  isolation: isolate;
+}
+.talent-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(115deg, rgb(255 255 255 / 0.55) 0%, rgb(255 255 255 / 0) 38%);
+  pointer-events: none;
+  z-index: -1;
+}
+.talent-card.clickable:hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    0 2px 4px rgb(15 23 42 / 0.06),
+    0 14px 28px -12px rgb(15 23 42 / 0.25);
+}

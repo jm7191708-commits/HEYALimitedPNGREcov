@@ -6,6 +6,11 @@ const I = {
       <path d="m20 20-3.5-3.5"></path>
     </svg>
   ),
+  Menu: (p) => (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" {...p}>
+      <path d="M4 6h16M4 12h16M4 18h16"></path>
+    </svg>
+  ),
   Plus: (p) => (
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" {...p}>
       <path d="M12 5v14M5 12h14"></path>

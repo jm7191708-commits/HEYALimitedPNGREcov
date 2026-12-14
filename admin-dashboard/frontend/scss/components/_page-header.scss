@@ -27,3 +27,11 @@
   margin-top: 6px;
   max-width: 64ch;
 }
+
+/* ===== Responsive page header ===== */
+@media (max-width: 900px) {
+  .page { padding: 20px 16px 72px; }
+  .page-head { flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; }
+  .page-head > * { min-width: 0; }
+  .page-title { font-size: clamp(28px, 8vw, var(--fs-8xl)); overflow-wrap: anywhere; }
+}

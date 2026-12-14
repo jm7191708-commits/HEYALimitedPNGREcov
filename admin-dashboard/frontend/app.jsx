@@ -65,6 +65,14 @@ function isPendingOfferApplicant(applicant) {
 function App() {
   const [tweaks, setTweak] = window.useTweaks ? window.useTweaks(TWEAK_DEFAULTS) : [TWEAK_DEFAULTS, () => {}];
   const [view, setView] = React.useState("dashboard");
+  /* mobile: sidebar slides in as a drawer (desktop ignores this state via CSS) */
+  const [navOpen, setNavOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (!navOpen) return undefined;
+    const onKey = (event) => { if (event.key === "Escape") setNavOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navOpen]);
   const [positions, setPositions] = React.useState([]);
   const [applicants, setApplicants] = React.useState([]);
   const [talentPool, setTalentPool] = React.useState([]);
@@ -657,8 +665,9 @@ function App() {
   }
 
   return (
-    <div className="app" data-screen-label={"App / " + view}>
-      <Sidebar view={view} setView={setView} counts={counts} settings={settings} />
+    <div className={"app" + (navOpen ? " nav-open" : "")} data-screen-label={"App / " + view}>
+      <Sidebar view={view} setView={setView} counts={counts} settings={settings} mobileOpen={navOpen} onMobileClose={() => setNavOpen(false)} />
+      {navOpen && <div className="sidebar-scrim" onClick={() => setNavOpen(false)} aria-hidden="true" />}
       <div className="main">
         <Topbar
           view={view}
@@ -679,6 +688,8 @@ function App() {
           onMessageModalOpenChange={setMessageModalOpen}
           messageCentreUnread={messageCentreUnread}
           onOpenMessageCentre={() => setView("messages")}
+          onToggleNav={() => setNavOpen((open) => !open)}
+          navOpen={navOpen}
         />
         {body}
       </div>

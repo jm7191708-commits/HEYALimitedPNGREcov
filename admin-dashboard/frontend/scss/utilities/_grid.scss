@@ -9,3 +9,15 @@
 .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 .cluster { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Responsive grid steps — columns drop so cards never squeeze or overflow.
+   Inline gridTemplateColumns styles still win where a view sets its own. */
+.grid > * { min-width: 0; }
+@media (max-width: 1100px) {
+  .grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .grid.cols-2,
+  .grid.cols-3 { grid-template-columns: minmax(0, 1fr); }
+}

@@ -39,7 +39,9 @@ function Topbar({
   onMessagesOpenChange,
   onMessageModalOpenChange,
   messageCentreUnread = 0,
-  onOpenMessageCentre
+  onOpenMessageCentre,
+  onToggleNav,
+  navOpen = false
 }) {
   const [notificationsOpen, setNotificationsOpen] = React.useState(false);
   const [messagesOpen, setMessagesOpen] = React.useState(false);
@@ -130,6 +132,18 @@ function Topbar({
 
   return (
     <header className="topbar">
+      {onToggleNav && (
+        <button
+          type="button"
+          className="icon-btn nav-toggle"
+          onClick={onToggleNav}
+          aria-label={navOpen ? "Close menu" : "Open menu"}
+          aria-expanded={navOpen}
+          aria-controls="dashboard-sidebar"
+        >
+          <I.Menu />
+        </button>
+      )}
       <nav className="crumbs" aria-label="Breadcrumb"><span>HEYA</span><I.ChevronRight className="crumbs__sep" /><b>{labels[view] || ""}</b></nav>
       <label className="searchbar">
         <I.Search />
