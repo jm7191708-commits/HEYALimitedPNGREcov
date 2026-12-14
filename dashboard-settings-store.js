@@ -4,20 +4,26 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 import { normalizeEmail } from "./applicant-identity.js";
+import { storage } from "./storage.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+// Location comes only from storage.js (DASHBOARD_SETTINGS_PATH or
+// RENDER_DISK_MOUNT_PATH/dashboard-settings.json).
+const settingsPath = storage.settingsPath;
+const dataDir = path.dirname(settingsPath);
+const isProduction = storage.isProduction;
+// First-time creation of the settings file in production must be asked for.
+const allowInit = !isProduction || process.env.DASHBOARD_SETTINGS_ALLOW_INIT === "1";
 
-const resolveSettingsDir = () => {
-  const diskPath = process.env.RENDER_DISK_MOUNT_PATH || process.env.RENDER_DATA_DIR;
-  if (diskPath) return path.resolve(diskPath);
-  return path.join(__dirname, "data");
-};
-const dataDir = resolveSettingsDir();
-const settingsPath = path.join(dataDir, "dashboard-settings.json");
+export class SettingsUnavailableError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "SettingsUnavailableError";
+    this.statusCode = 503;
+  }
+}
 
 console.log(`[settings] path=${settingsPath}`);
-fs.mkdirSync(dataDir, { recursive: true });
+if (!isProduction) fs.mkdirSync(dataDir, { recursive: true });
 
 const cleanText = (value) => String(value || "").trim();
 const clampText = (value, max = 160) => cleanText(value).slice(0, max);
@@ -281,15 +287,55 @@ const syncLegacySettings = (settings) => {
   };
 };
 
+// Reads and parses the settings file. Never replaces it:
+//  - missing file: created from defaults only in development or when
+//    DASHBOARD_SETTINGS_ALLOW_INIT=1; otherwise SettingsUnavailableError.
+//  - malformed JSON: SettingsUnavailableError (production) or in-memory
+//    defaults with a warning (development). The file is left untouched in
+//    both cases so the original can be repaired, and writes are refused
+//    until it is (see assertWritable), so account data cannot be reset.
+let lastMalformedWarning = 0;
+const loadRawSettings = () => {
+  let text;
+  try {
+    text = fs.readFileSync(settingsPath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return { state: "missing" };
+    throw new SettingsUnavailableError(`Dashboard settings could not be read (${err.code || err.message}).`);
+  }
+  try {
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not a JSON object");
+    return { state: "ok", raw };
+  } catch (err) {
+    return { state: "malformed", error: err.message };
+  }
+};
+
 const readSettingsFile = () => {
   const seededDefault = syncLegacySettings({ ...defaultSettings });
-  if (!fs.existsSync(settingsPath)) {
-    writeSettingsFile(seededDefault);
+  const loaded = loadRawSettings();
+
+  if (loaded.state === "missing") {
+    if (!allowInit) {
+      throw new SettingsUnavailableError(`Dashboard settings file not found at ${settingsPath}. It is not recreated automatically in production.`);
+    }
+    writeSettingsFile(seededDefault, { allowCreate: true });
     return seededDefault;
   }
 
-  try {
-    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  if (loaded.state === "malformed") {
+    const message = `Dashboard settings file ${settingsPath} is not valid JSON (${loaded.error}); it has been left unchanged.`;
+    if (isProduction) throw new SettingsUnavailableError(message);
+    if (Date.now() - lastMalformedWarning > 60000) {
+      lastMalformedWarning = Date.now();
+      console.warn(`[settings] warning: ${message} Using defaults in memory only.`);
+    }
+    return seededDefault;
+  }
+
+  {
+    const raw = loaded.raw;
     const legacyFallback = {
       ...seededDefault.accountSettings,
       fullName: clampText(raw.accountSettings?.fullName || raw.profile?.displayName || seededDefault.profile.displayName, 120),
@@ -338,14 +384,70 @@ const readSettingsFile = () => {
       integrations: sanitizeIntegrations(raw.integrations || {}, seededDefault.integrations, sanitizeMcp(rawMcp, seededDefault.mcp)),
       updatedAt: raw.updatedAt || legacyFallback.updatedAt || null
     });
-  } catch {
-    return seededDefault;
   }
 };
 
-const writeSettingsFile = (settings) => {
-  fs.writeFileSync(settingsPath, JSON.stringify(syncLegacySettings(settings), null, 2), "utf8");
+// The existing file must be valid before it may be replaced.
+const assertWritable = ({ allowCreate = false } = {}) => {
+  const loaded = loadRawSettings();
+  if (loaded.state === "malformed") {
+    throw new SettingsUnavailableError(`Refusing to overwrite ${settingsPath}: the existing file is not valid JSON (${loaded.error}). Repair or restore it first.`);
+  }
+  if (loaded.state === "missing" && !(allowCreate && allowInit)) {
+    throw new SettingsUnavailableError(`Refusing to create ${settingsPath}: the settings file is missing.`);
+  }
 };
+
+const validateSettingsForWrite = (settings) => {
+  const json = JSON.stringify(settings, null, 2);
+  const parsed = JSON.parse(json);
+  if (!parsed.accountSettings || !isEmail(parsed.accountSettings.email) || !cleanText(parsed.accountSettings.fullName)) {
+    throw new Error("Refusing to write dashboard settings without a valid account email and name.");
+  }
+  return `${json}\n`;
+};
+
+// Atomic replace: write a temp file in the same directory (same filesystem),
+// fsync it, then rename over the original. A crash leaves either the old or
+// the new file, never a partial one. The original file mode is preserved
+// (0600 for a new file, since it holds account details).
+const writeSettingsFile = (settings, options = {}) => {
+  assertWritable(options);
+  const body = validateSettingsForWrite(syncLegacySettings(settings));
+  let mode = 0o600;
+  try { mode = fs.statSync(settingsPath).mode & 0o777; } catch { /* new file */ }
+  const tmpPath = path.join(dataDir, `.${path.basename(settingsPath)}.${process.pid}.${Date.now()}.tmp`);
+  let fd;
+  try {
+    fd = fs.openSync(tmpPath, "wx", mode);
+    fs.writeFileSync(fd, body, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.chmodSync(tmpPath, mode);
+    fs.renameSync(tmpPath, settingsPath);
+  } catch (err) {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
+  try {
+    const dirFd = fs.openSync(dataDir, "r");
+    try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+  } catch { /* directory fsync is not supported on every platform (e.g. Windows) */ }
+};
+
+// Fail fast at startup in production if the settings file is missing or
+// unreadable, instead of discovering it on the first dashboard request.
+if (isProduction) {
+  try {
+    readSettingsFile();
+  } catch (err) {
+    console.error(`[settings] FATAL: ${err.message}`);
+    console.error("[settings] Refusing to start. Restore the file from /var/heya/backups, or set DASHBOARD_SETTINGS_ALLOW_INIT=1 for a first install only.");
+    process.exit(1);
+  }
+}
 
 const sanitizeAccountSettingsInput = (payload = {}, current = readSettingsFile().accountSettings) => {
   const nextEmail = normalizeEmail(payload.email ?? current.email);

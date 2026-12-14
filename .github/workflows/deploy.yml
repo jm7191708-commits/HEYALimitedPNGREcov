@@ -1,16 +1,25 @@
-name: Deploy to VPS
+name: Deploy to VPS (manual)
 
-# Runs only when the CI workflow finishes. The job below is skipped unless CI
-# succeeded for a push to main in this repository, so a failed CI run, a pull
-# request or a fork can never deploy.
+# Production deploys are NEVER triggered by a push. Someone with access to the
+# "production" environment must start this workflow by hand (Actions -> Deploy
+# to VPS (manual) -> Run workflow), give the exact commit and type "deploy".
+# The commit must be on main and must have a successful CI run.
+# Deploying from the VPS itself is documented in docs/SAFE-DEPLOYMENT.md.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full 40-character commit SHA on main to deploy"
+        required: true
+        type: string
+      confirm:
+        description: "Type deploy to confirm a production deploy"
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 # One production deploy at a time; a newer one waits instead of cancelling a
 # deploy that is halfway through.
@@ -20,33 +29,47 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy ${{ github.event.workflow_run.head_sha }}
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+    name: Deploy ${{ inputs.sha }}
+    if: inputs.confirm == 'deploy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 30
 
     steps:
-      - name: Checkout the exact commit CI tested
+      - name: Validate the requested commit
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha must be a full 40-character lowercase commit SHA" >&2; exit 1; }
+
+      - name: Checkout the requested commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      # git archive packs only committed files: .env, databases and uploads are
-      # git-ignored and can never be part of the release.
+      - name: Require the commit to be on main with a successful CI run
+        env:
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not on main" >&2; exit 1; }
+          ok="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success" --jq ".total_count")"
+          [[ "$ok" -ge 1 ]] || { echo "No successful CI run for $SHA" >&2; exit 1; }
+
+      # git archive packs only committed files: .env, databases, settings and
+      # uploads are git-ignored and can never be part of the release.
       - name: Build release tarball
         env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ inputs.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$SHA"
           git archive --format=tar.gz -o "$RUNNER_TEMP/release.tar.gz" "$SHA"
-          if tar -tzf "$RUNNER_TEMP/release.tar.gz" | grep -E '(^|/)\.env$|\.sqlite'; then
-            echo "Release contains .env or sqlite files; refusing." >&2
+          if tar -tzf "$RUNNER_TEMP/release.tar.gz" | grep -E "(^|/)\.env(\..*)?$|\.sqlite|\.db$|dashboard-settings\.json|(^|/)(uploads|data|backups)/|\.git-credentials" | grep -v "\.env\.example$"; then
+            echo "Release contains secrets, data or backups; refusing." >&2
             exit 1
           fi
           ls -l "$RUNNER_TEMP/release.tar.gz"
@@ -66,7 +89,7 @@ jobs:
 
       - name: Deploy over SSH
         env:
-          SHA: ${{ github.event.workflow_run.head_sha }}
+          SHA: ${{ inputs.sha }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
           VPS_USER: ${{ secrets.VPS_DEPLOY_USER }}

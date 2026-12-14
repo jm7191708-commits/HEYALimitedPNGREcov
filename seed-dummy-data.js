@@ -14,7 +14,15 @@ import "./env.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { careersDb } from "./careers-db.js";
+import { storage } from "./storage.js";
+
+// Dummy data must never reach the production database. The guard runs before
+// careers-db.js is loaded, so not even the schema step touches the database.
+if (storage.isProduction || storage.instance === "production") {
+  console.error("[seed-dummy-data] Refusing to run: NODE_ENV=production / HEYA_INSTANCE=production. Use a local development database.");
+  process.exit(1);
+}
+const { careersDb } = await import("./careers-db.js");
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

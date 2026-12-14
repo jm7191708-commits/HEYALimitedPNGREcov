@@ -13,6 +13,9 @@ BACKUP_DIR=/var/heya/backups
 # Production data (read for backups only)
 DATA_DB=/var/heya/data/website_data.sqlite
 SETTINGS_FILE=/var/heya/data/dashboard-settings.json
+# Applicant documents. Snapshotted (hard links) and checked on every deploy;
+# never copied into or out of the application directory.
+UPLOADS_DIR=/var/heya/uploads/careers
 
 # OS user/group that owns /var/heya/app and the data files (the user node runs as)
 APP_USER=heya

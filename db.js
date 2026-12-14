@@ -1,42 +1,48 @@
 import "./env.js";
 import sqlite3 from "better-sqlite3";
 import path from "path";
-import { fileURLToPath } from "url";
 import fs from "fs";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { storage, describeStorage } from "./storage.js";
+import { checkDatabase } from "./db-guard.js";
 
-const resolveSqlitePath = () => {
-  const databaseUrl = String(
-    process.env.DATABASE_URL ||
-    process.env.POSTGRES_URL ||
-    process.env.POSTGRESQL_URL ||
-    ""
-  ).trim();
+// The path comes only from storage.js; see docs/PRODUCTION-PERSISTENCE.md.
+const dbPath = storage.dbPath;
+const dbDir = path.dirname(dbPath);
+const isProduction = storage.isProduction;
 
-  if (/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
-    console.warn("PostgreSQL database URL detected. This deployment still uses the SQLite storage adapter; use SQLITE_DB_PATH on a Render disk until the PostgreSQL adapter is added.");
-  }
+console.log(`[storage] ${describeStorage()}`);
 
-  if (/^(sqlite|file):\/\//i.test(databaseUrl)) {
-    return path.resolve(databaseUrl.replace(/^(sqlite|file):\/\//i, ""));
-  }
-
-  if (process.env.SQLITE_DB_PATH) {
-    return path.resolve(process.env.SQLITE_DB_PATH);
-  }
-
-  const renderDiskPath = process.env.RENDER_DISK_MOUNT_PATH || process.env.RENDER_DATA_DIR;
-  if (renderDiskPath) {
-    return path.resolve(renderDiskPath, "website_data.sqlite");
-  }
-
-  return path.join(__dirname, "website_data.sqlite");
+const fatal = (message) => {
+  console.error(`[sqlite] FATAL: ${message}`);
+  console.error("[sqlite] Refusing to start so no replacement database is created. See docs/PRODUCTION-PERSISTENCE.md.");
+  process.exit(1);
 };
 
-const dbPath = resolveSqlitePath();
-const dbDir = path.dirname(dbPath);
+// Production only opens a database that already exists as a readable,
+// writable regular file in a writable directory (WAL needs -wal/-shm files
+// next to it). It never creates the directory or the file.
+const assertProductionDatabaseFile = () => {
+  let stats;
+  try {
+    stats = fs.statSync(dbPath);
+  } catch (err) {
+    return `database not found at ${dbPath} (${err.code || err.message})`;
+  }
+  if (!stats.isFile()) return `${dbPath} is not a regular file`;
+  if (stats.size === 0) return `${dbPath} is an empty file, not the production database`;
+  try {
+    fs.accessSync(dbPath, fs.constants.R_OK | fs.constants.W_OK);
+  } catch {
+    return `${dbPath} is not readable and writable by this user`;
+  }
+  try {
+    fs.accessSync(dbDir, fs.constants.W_OK);
+  } catch {
+    return `${dbDir} is not writable by this user (SQLite WAL needs it)`;
+  }
+  return null;
+};
 
 const describePath = (targetPath) => {
   try {
@@ -69,8 +75,14 @@ let db;
 const maxAttempts = Number(process.env.SQLITE_OPEN_ATTEMPTS || 8);
 for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
   try {
-    fs.mkdirSync(dbDir, { recursive: true });
-    db = new sqlite3(dbPath);
+    if (isProduction) {
+      // Retries cover a disk that is still being mounted; the file is never created.
+      const problem = assertProductionDatabaseFile();
+      if (problem) throw new Error(problem);
+    } else {
+      fs.mkdirSync(dbDir, { recursive: true });
+    }
+    db = new sqlite3(dbPath, { fileMustExist: isProduction });
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
     db.pragma("busy_timeout = 5000");
@@ -80,10 +92,41 @@ for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     console.error(`[sqlite] failed to connect on attempt ${attempt}/${maxAttempts}: ${err.message}`);
     logDbDiagnostics("connection failure diagnostics");
     if (attempt === maxAttempts) {
+      if (isProduction) fatal(err.message);
       console.error("Failed to connect to SQLite DB:", err.message);
       process.exit(1);
     }
     wait(1000);
+  }
+}
+
+// ---- structural validation (before any CREATE TABLE / ALTER TABLE runs) ----
+// In production the existing database must already have the required tables
+// and relationship columns, pass SQLite's integrity check and have no
+// declared foreign key violations. Development only warns, because a fresh
+// local database starts empty and is built by the CREATE statements below.
+{
+  const integrityMode = String(process.env.SQLITE_STARTUP_INTEGRITY || "quick").toLowerCase() === "full" ? "full" : "quick";
+  const report = checkDatabase(db, { integrity: integrityMode });
+  const problems = [];
+  if (!report.integrityOk) problems.push(`integrity ${integrityMode}_check failed: ${report.integrityMessages.join("; ")}`);
+  if (report.missingTables.length) problems.push(`missing tables: ${report.missingTables.join(", ")}`);
+  if (report.missingColumns.length) problems.push(`missing columns: ${report.missingColumns.join(", ")}`);
+  if (report.fkViolations.length) {
+    const byTable = report.fkViolations.reduce((acc, v) => ({ ...acc, [v.table]: (acc[v.table] || 0) + 1 }), {});
+    const summary = Object.entries(byTable).map(([t, n]) => `${t}=${n}`).join(", ");
+    if (isProduction && process.env.SQLITE_ALLOW_FK_VIOLATIONS !== "1") {
+      problems.push(`foreign key violations: ${summary} (set SQLITE_ALLOW_FK_VIOLATIONS=1 only after reviewing them)`);
+    } else {
+      console.warn(`[sqlite] warning: foreign key violations: ${summary}`);
+    }
+  }
+  if (problems.length) {
+    if (isProduction) fatal(problems.join(" | "));
+    const fresh = report.tableCount === 0;
+    if (!fresh) console.warn(`[sqlite] warning (development): ${problems.join(" | ")}`);
+  } else {
+    console.log(`[sqlite] validation ok (${integrityMode}_check, ${report.tableCount} tables, 0 FK violations)`);
   }
 }
 

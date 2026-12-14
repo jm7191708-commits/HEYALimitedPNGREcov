@@ -14,7 +14,10 @@
     "test:linkedin-image": "node scripts/test-linkedin-image-post.js",
     "view-db": "node view-db.js",
     "verify:native": "node scripts/verify-native.js",
-    "backup:sqlite": "node scripts/backup-sqlite.js"
+    "backup:sqlite": "node scripts/backup-sqlite.js",
+    "check:storage": "node scripts/check-storage.js",
+    "compare:schema": "node scripts/compare-schema.js",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
   },
   "type": "module",
   "dependencies": {

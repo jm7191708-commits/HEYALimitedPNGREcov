@@ -5,6 +5,7 @@ import crypto from "crypto";
 import { fileURLToPath } from "url";
 
 import db from "./db.js";
+import { storage, resolveUploadPath } from "./storage.js";
 import {
   createApplicantCode,
   getApplicantDisplayName,
@@ -15,9 +16,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const uploadsRoot = process.env.CAREERS_UPLOAD_DIR
-  ? path.resolve(process.env.CAREERS_UPLOAD_DIR)
-  : path.join(__dirname, "data", "uploads", "careers");
+// Single source of truth for the uploads location (storage.js).
+const uploadsRoot = storage.uploadsRoot;
 
 const maxUploadMb = Number(process.env.CAREERS_UPLOAD_MAX_MB || 5);
 const maxUploadBytes = (Number.isFinite(maxUploadMb) && maxUploadMb > 0 ? maxUploadMb : 5) * 1024 * 1024;
@@ -44,7 +44,24 @@ const imageUploadMimePrefixes = [
   "image/heif"
 ];
 
-fs.mkdirSync(uploadsRoot, { recursive: true });
+// Production never creates the uploads root: if it is missing, the disk or
+// path is wrong and applicant documents would silently "disappear".
+if (storage.isProduction) {
+  let uploadsOk = false;
+  try {
+    uploadsOk = fs.statSync(uploadsRoot).isDirectory();
+    fs.accessSync(uploadsRoot, fs.constants.R_OK | fs.constants.W_OK);
+  } catch {
+    uploadsOk = false;
+  }
+  if (!uploadsOk) {
+    console.error(`[careers] FATAL: CAREERS_UPLOAD_DIR ${uploadsRoot} is missing or not a readable, writable directory.`);
+    console.error("[careers] Refusing to start so applicant documents are not written to the wrong place. See docs/PRODUCTION-PERSISTENCE.md.");
+    process.exit(1);
+  }
+} else {
+  fs.mkdirSync(uploadsRoot, { recursive: true });
+}
 
 const nowIso = () => new Date().toISOString();
 const cleanText = (value) => String(value || "").replace(/\s+/g, " ").trim();
@@ -129,6 +146,13 @@ const applicantIdentityFrom = (input = {}) => normalizeApplicantInput({
   createdAt: input.createdAt ?? input.created_at,
   updatedAt: input.updatedAt ?? input.updated_at
 });
+
+// All additive schema changes below (CREATE TABLE/INDEX IF NOT EXISTS,
+// ALTER TABLE ... ADD COLUMN and the updated_at fill-ins) run as ONE
+// transaction: if any statement fails the process exits and SQLite rolls the
+// whole set back, so the database is never left half-migrated. Every
+// statement is idempotent; none of them drops or rewrites data.
+db.exec("BEGIN IMMEDIATE");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS career_job_postings (
@@ -655,6 +679,8 @@ db.exec(`
   ON career_offers(offer_status);
 `);
 
+db.exec("COMMIT");
+
 /* ── Seed rejection reasons ───────────────────────────────────────────────── */
 (function seedRejectionReasons() {
   const existing = db.prepare("SELECT COUNT(*) AS n FROM career_rejection_reasons").get().n;
@@ -736,6 +762,15 @@ db.exec(`
   const existingFks = db.prepare("PRAGMA foreign_key_list(career_job_applications)").all();
   if (existingFks.length > 0) return; // Already migrated — nothing to do.
 
+  // This migration rebuilds the table (DROP + RENAME). It never runs on its
+  // own in production: run it deliberately, after a verified backup, with
+  // HEYA_ALLOW_DESTRUCTIVE_MIGRATIONS=1 (see docs/PRODUCTION-PERSISTENCE.md).
+  if (storage.isProduction && process.env.HEYA_ALLOW_DESTRUCTIVE_MIGRATIONS !== "1") {
+    console.warn("[heya-db] ⚠  career_job_applications has no declared foreign key. The table-rebuild "
+      + "migration is disabled in production; set HEYA_ALLOW_DESTRUCTIVE_MIGRATIONS=1 for one start after a verified backup.");
+    return;
+  }
+
   // Check for orphaned rows before touching the table.
   const { orphanCount } = db.prepare(`
     SELECT COUNT(*) AS orphanCount FROM career_job_applications
@@ -749,9 +784,13 @@ db.exec(`
     return;
   }
 
-  // Snapshot column names from the live table so new columns added via
-  // ensureTableColumn() (e.g. id_photo_file_id) are always included.
-  const liveCols = db.prepare("PRAGMA table_info(career_job_applications)").all().map((c) => c.name);
+  // Snapshot the live columns so every column added via ensureTableColumn()
+  // (pipedrive_*, rejection_*, ...) is carried into the rebuilt table. The
+  // fixed DDL below predates some of them; they are appended with their
+  // declared type so no data is dropped.
+  const liveColumnInfo = db.prepare("PRAGMA table_info(career_job_applications)").all();
+  const liveCols = liveColumnInfo.map((c) => c.name);
+  const rowsBefore = db.prepare("SELECT COUNT(*) AS n FROM career_job_applications").get().n;
 
   // PRAGMA foreign_keys must be toggled outside a transaction in SQLite.
   db.pragma("foreign_keys = OFF");
@@ -791,10 +830,21 @@ db.exec(`
         )
       `);
 
-      // Copy only columns that exist in both source and destination.
+      // Add any live column the fixed DDL does not know about, then copy all of them.
+      const knownCols = new Set(db.prepare("PRAGMA table_info(__cja_migrated)").all().map((c) => c.name));
+      for (const column of liveColumnInfo) {
+        if (knownCols.has(column.name)) continue;
+        const type = /^[A-Za-z ()0-9,]*$/.test(column.type || "") ? (column.type || "") : "";
+        const dflt = column.dflt_value !== null && column.dflt_value !== undefined ? ` DEFAULT ${column.dflt_value}` : "";
+        db.exec(`ALTER TABLE __cja_migrated ADD COLUMN "${column.name.replace(/"/g, "\"\"")}" ${type}${dflt}`);
+      }
       const destCols  = db.prepare("PRAGMA table_info(__cja_migrated)").all().map((c) => c.name);
-      const shareCols = liveCols.filter((c) => destCols.includes(c)).join(", ");
+      const missing = liveCols.filter((c) => !destCols.includes(c));
+      if (missing.length) throw new Error(`rebuilt table would lose columns: ${missing.join(", ")}`);
+      const shareCols = liveCols.map((c) => `"${c.replace(/"/g, "\"\"")}"`).join(", ");
       db.exec(`INSERT INTO __cja_migrated (${shareCols}) SELECT ${shareCols} FROM career_job_applications`);
+      const copied = db.prepare("SELECT COUNT(*) AS n FROM __cja_migrated").get().n;
+      if (copied !== rowsBefore) throw new Error(`row count mismatch (${rowsBefore} -> ${copied})`);
 
       db.exec("DROP TABLE career_job_applications");
       db.exec("ALTER TABLE __cja_migrated RENAME TO career_job_applications");
@@ -1371,7 +1421,7 @@ const getCareerFileById = (id) => {
   if (!row) return null;
   return {
     ...row,
-    absolutePath: path.join(uploadsRoot, row.relative_path)
+    absolutePath: resolveUploadPath(row.relative_path)
   };
 };
 
@@ -1433,7 +1483,7 @@ const deleteCareerFileRecord = (fileId) => {
   if (!file) return;
   removeFileIfPresent(file.absolutePath);
   db.prepare("DELETE FROM career_files WHERE id = ?").run(fileId);
-  pruneEmptyDirectories(path.dirname(file.absolutePath), uploadsRoot);
+  if (file.absolutePath) pruneEmptyDirectories(path.dirname(file.absolutePath), uploadsRoot);
 };
 
 const deleteApplicationRecord = (id) => {
@@ -2173,7 +2223,7 @@ const getPublicJobImage = (fileId) => {
       AND (f.field_name = 'company-logo' OR f.field_name = 'cover-photo')
   `).get(Number(fileId));
   if (!row) return null;
-  return { ...row, absolutePath: path.join(uploadsRoot, row.relative_path) };
+  return { ...row, absolutePath: resolveUploadPath(row.relative_path) };
 };
 
 const setJobPostingStatus = (id, status) => {

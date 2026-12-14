@@ -50,6 +50,11 @@ jobs:
       - name: Validate deploy scripts
         run: bash -n deploy/*.sh
 
+      # Isolated tests: temporary directories only, external services off,
+      # HEYA_INSTANCE=test so no live data path can be opened.
+      - name: Production persistence tests
+        run: npm test
+
       - name: Validate Render environment config
         run: node scripts/validate-render-env.js
         env:

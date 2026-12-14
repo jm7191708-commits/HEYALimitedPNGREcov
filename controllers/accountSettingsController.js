@@ -2,7 +2,8 @@ import { accountSettingsService } from "../services/accountSettingsService.js";
 
 const handleError = (res, error) => {
   const message = error?.message || "Failed to update account settings. Please try again.";
-  const status = /required|valid/i.test(message) ? 400 : 500;
+  // SettingsUnavailableError (missing / malformed settings file) carries 503.
+  const status = error?.statusCode || (/required|valid/i.test(message) ? 400 : 500);
   res.status(status).json({ ok: false, error: message });
 };
 

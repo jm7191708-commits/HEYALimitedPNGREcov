@@ -11,11 +11,20 @@
 #   1. take an exclusive lock (one deploy at a time)
 #   2. unpack the release tarball (from stdin) into a NEW directory under $RELEASES_DIR
 #   3. npm ci --omit=dev in that directory, verify native modules, syntax-check JS
-#   4. back up: WAL-safe SQLite snapshot, dashboard settings, current app code
-#   5. smoke-boot the new release on $SMOKE_PORT against COPIES of the data
+#   4. back up (all mandatory, deploy stops if any fails): WAL-safe SQLite
+#      snapshot + integrity check, dashboard settings, current app code,
+#      hard-link snapshot + manifest of the uploads, SHA-256 checksums,
+#      previous/new revision, storage baseline of every recorded document
+#   5. smoke-boot the new release on $SMOKE_PORT against COPIES of the data,
+#      then compare the copy with the backup: no table, column, index or row
+#      may disappear (scripts/compare-schema.js)
 #   6. copy the release code into $APP_DIR (never .env, data, uploads, PM2 config)
 #   7. pm2 reload (existing PM2 process definition and env are kept)
-#   8. health check; on failure restore the previous code and reload again
+#   8. health check + document check against the step-4 baseline; on failure
+#      restore the previous CODE and reload again
+# Rollback never restores the database or settings: they may already hold new
+# production records written by the running app. Restoring data is a manual,
+# deliberate step (docs/SAFE-DEPLOYMENT.md).
 # Nothing is ever deleted from $RELEASES_DIR or $BACKUP_DIR.
 
 set -Eeuo pipefail
@@ -35,7 +44,7 @@ source "$CONF_FILE"
 
 : "${APP_DIR:?}" "${RELEASES_DIR:?}" "${BACKUP_DIR:?}" "${DATA_DB:?}" "${SETTINGS_FILE:?}"
 : "${APP_USER:?}" "${APP_GROUP:?}" "${PM2_USER:?}" "${PM2_APP_NAME:?}" "${NODE_BIN_DIR:?}"
-: "${HEALTH_URL:?}" "${SMOKE_PORT:?}" "${REQUIRED_NODE_MAJOR:?}"
+: "${HEALTH_URL:?}" "${SMOKE_PORT:?}" "${REQUIRED_NODE_MAJOR:?}" "${UPLOADS_DIR:?}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}"
 MIN_FREE_MB="${MIN_FREE_MB:-1024}"
@@ -47,10 +56,10 @@ SHA="${1:-}"
 # Files and folders in $APP_DIR that belong to the server, not to the code.
 # They are never copied in from a release and never overwritten.
 RUNTIME_EXCLUDES=(
-  --exclude=/.env --exclude='/.env.*' --exclude=/data/ --exclude=/uploads/
-  --exclude='*.sqlite' --exclude='*.sqlite-*' --exclude='*.db'
+  --exclude=/.env --exclude='/.env.*' --exclude=/data/ --exclude=/uploads/ --exclude=/backups/
+  --exclude='*.sqlite' --exclude='*.sqlite-*' --exclude='*.db' --exclude='dashboard-settings.json'
   --exclude=/logs/ --exclude='*.log' --exclude='/ecosystem.config.*'
-  --exclude=/.git/
+  --exclude=/.git/ --exclude=.git-credentials --exclude=/REVISION
 )
 
 # ---- 1. lock ---------------------------------------------------------------
@@ -130,7 +139,7 @@ rollback() {
     log "Rollback complete: previous code is serving and healthy."
   else
     log "CRITICAL: previous code is NOT healthy after rollback. Manual intervention needed."
-    log "See docs/DEPLOYMENT.md (Manual rollback). Backup: $BACKUP"
+    log "See docs/SAFE-DEPLOYMENT.md (Rollback). Backup: $BACKUP"
   fi
 }
 
@@ -153,7 +162,10 @@ for cmd in tar flock rsync curl runuser getent; do
   command -v "$cmd" >/dev/null || die "required command missing: $cmd"
 done
 [[ -d "$APP_DIR" ]] || die "APP_DIR $APP_DIR does not exist"
-[[ -f "$DATA_DB" ]] || die "database $DATA_DB not found; refusing to deploy"
+[[ -f "$DATA_DB" && -s "$DATA_DB" ]] || die "database $DATA_DB not found or empty; refusing to deploy"
+[[ -f "$SETTINGS_FILE" ]] || die "dashboard settings $SETTINGS_FILE not found; refusing to deploy (restore it from $BACKUP_DIR first)"
+[[ -d "$UPLOADS_DIR" ]] || die "uploads directory $UPLOADS_DIR not found; refusing to deploy"
+for cmd in sha256sum find cp df; do command -v "$cmd" >/dev/null || die "required command missing: $cmd"; done
 [[ -x "$NODE_BIN_DIR/node" && -x "$NODE_BIN_DIR/npm" ]] || die "node/npm not found in NODE_BIN_DIR=$NODE_BIN_DIR"
 
 NODE_VERSION="$(as_app node --version)"
@@ -163,8 +175,14 @@ log "node $NODE_VERSION, npm $(as_app npm --version)"
 as_pm2 pm2 describe "$PM2_APP_NAME" >/dev/null 2>&1 || die "PM2 process '$PM2_APP_NAME' not found for user $PM2_USER"
 
 mkdir -p "$RELEASES_DIR" "$BACKUP_DIR"
-FREE_MB="$(df -Pm "$RELEASES_DIR" | awk 'NR==2 {print $4}')"
-(( FREE_MB >= MIN_FREE_MB )) || die "only ${FREE_MB}MB free on $RELEASES_DIR (need $MIN_FREE_MB). Old releases/backups are never removed automatically; prune them by hand."
+# Space needed: MIN_FREE_MB headroom plus room for the database backup and
+# its smoke copy (2x the live DB incl. WAL), on every filesystem we write to.
+DB_MB=$(( ( $(stat -c '%s' "$DATA_DB") + $( [[ -f "$DATA_DB-wal" ]] && stat -c '%s' "$DATA_DB-wal" || echo 0 ) ) / 1048576 + 1 ))
+for target in "$RELEASES_DIR" "$BACKUP_DIR" /tmp; do
+  FREE_MB="$(df -Pm "$target" | awk 'NR==2 {print $4}')"
+  NEED_MB=$(( MIN_FREE_MB + 2 * DB_MB ))
+  (( FREE_MB >= NEED_MB )) || die "only ${FREE_MB}MB free on $target (need ${NEED_MB}MB). Old releases/backups are never removed automatically; prune them by hand."
+done
 
 APP_DIR_MODE="$(stat -c '%a' "$APP_DIR")"
 APP_DIR_OWNER="$(stat -c '%U:%G' "$APP_DIR")"
@@ -174,14 +192,16 @@ APP_DIR_OWNER="$(stat -c '%U:%G' "$APP_DIR")"
 install -d -o "$APP_USER" -g "$APP_GROUP" -m 0755 "$RELEASE"
 log "Unpacking release into $RELEASE"
 runuser -u "$APP_USER" -- tar -xzf - -C "$RELEASE" --no-same-owner --no-same-permissions
-for f in package.json package-lock.json server.js scripts/verify-native.js scripts/backup-sqlite.js; do
+for f in package.json package-lock.json server.js storage.js db-guard.js scripts/verify-native.js scripts/backup-sqlite.js scripts/check-storage.js scripts/compare-schema.js; do
   [[ -f "$RELEASE/$f" ]] || die "release is missing $f"
 done
 # A release must never carry secrets or data. git archive never includes them;
 # this is a second guard.
-if compgen -G "$RELEASE/.env" >/dev/null || compgen -G "$RELEASE/*.sqlite*" >/dev/null; then
-  die "release contains .env or sqlite files; refusing"
-fi
+FORBIDDEN="$(cd "$RELEASE" && find . \( -name node_modules -prune \) -o -type f \( \
+  -name '.env' -o \( -name '.env.*' ! -name '.env.example' \) -o -name '*.sqlite' -o -name '*.sqlite-*' \
+  -o -name '*.db' -o -name 'dashboard-settings.json' -o -name '.git-credentials' -o -name '*.tar.gz' \
+  -o -path './uploads/*' -o -path './data/*' -o -path './backups/*' \) -print | head -20)"
+[[ -z "$FORBIDDEN" ]] || die "release contains secrets, data or backups; refusing: $FORBIDDEN"
 echo "$SHA" > "$RELEASE/REVISION"
 chown "$APP_USER:$APP_GROUP" "$RELEASE/REVISION"
 
@@ -197,12 +217,43 @@ as_app bash -c "cd '$RELEASE' && find . -path ./node_modules -prune -o \( -name 
 install -d -o "$APP_USER" -g "$APP_GROUP" -m 0750 "$BACKUP"
 log "Backing up SQLite (online backup API, WAL-safe) to $BACKUP"
 as_app bash -c "cd '$RELEASE' && node scripts/backup-sqlite.js '$DATA_DB' '$BACKUP/website_data.sqlite'"
-if [[ -f "$SETTINGS_FILE" ]]; then
-  cp -p -- "$SETTINGS_FILE" "$BACKUP/dashboard-settings.json"
-fi
+[[ -s "$BACKUP/website_data.sqlite" ]] || die "database backup was not created"
+
+log "Backing up dashboard settings"
+cp -p -- "$SETTINGS_FILE" "$BACKUP/dashboard-settings.json"
+as_app node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$BACKUP/dashboard-settings.json" \
+  || die "dashboard settings are not valid JSON; refusing to deploy (the live file was not changed)"
+
 log "Snapshotting current code to $BACKUP/app-code"
 rsync -a "${RUNTIME_EXCLUDES[@]}" "$APP_DIR"/ "$BACKUP/app-code"/
-[[ -f "$APP_DIR/REVISION" ]] && log "Previous revision: $(cat "$APP_DIR/REVISION")"
+PREVIOUS_REVISION="$( [[ -f "$APP_DIR/REVISION" ]] && cat "$APP_DIR/REVISION" || echo unknown )"
+echo "$PREVIOUS_REVISION" > "$BACKUP/PREVIOUS_REVISION"
+echo "$SHA" > "$BACKUP/NEW_REVISION"
+log "Previous revision: $PREVIOUS_REVISION"
+
+# Uploads: hard-link snapshot (instant, no extra space for unchanged files;
+# protects against deletion or replacement of existing documents). Falls back
+# to a full copy when the backup dir is on another filesystem.
+log "Snapshotting uploads ($UPLOADS_DIR) to $BACKUP/uploads"
+if ! cp -al -- "$UPLOADS_DIR" "$BACKUP/uploads" 2>/dev/null; then
+  rm -rf -- "$BACKUP/uploads"
+  log "Hard-link snapshot not possible (different filesystem); copying uploads instead"
+  rsync -a -- "$UPLOADS_DIR"/ "$BACKUP/uploads"/
+fi
+( cd "$UPLOADS_DIR" && find . -type f -printf '%P\t%s\n' | LC_ALL=C sort ) > "$BACKUP/uploads.manifest"
+( cd "$BACKUP/uploads" && find . -type f -printf '%P\t%s\n' | LC_ALL=C sort ) | cmp -s - "$BACKUP/uploads.manifest" \
+  || die "uploads snapshot does not match the live uploads; refusing to deploy"
+log "Uploads snapshot verified ($(wc -l < "$BACKUP/uploads.manifest") files)"
+
+( cd "$BACKUP" && sha256sum website_data.sqlite dashboard-settings.json uploads.manifest PREVIOUS_REVISION NEW_REVISION > SHA256SUMS \
+  && sha256sum -c --quiet SHA256SUMS ) || die "backup checksum verification failed"
+chown -R "$APP_USER:$APP_GROUP" "$BACKUP"/SHA256SUMS "$BACKUP"/uploads.manifest "$BACKUP"/*REVISION
+log "Backup checksums written and verified: $BACKUP/SHA256SUMS"
+
+# Baseline of every recorded document (read-only). Problems that already
+# exist now are "pre-existing"; only new ones after the switch fail the deploy.
+as_app bash -c "cd '$RELEASE' && node scripts/check-storage.js --db '$DATA_DB' --uploads '$UPLOADS_DIR' --json '$BACKUP/storage-before.json'" \
+  || die "document check could not run against the live database"
 
 # ---- 5. smoke boot against copies -----------------------------------------
 if curl -fsS --max-time 2 "http://127.0.0.1:$SMOKE_PORT/health" >/dev/null 2>&1; then
@@ -211,7 +262,7 @@ fi
 SMOKE_DIR="$(mktemp -d /tmp/heya-smoke.XXXXXX)"
 mkdir -p "$SMOKE_DIR/uploads/careers"
 cp -- "$BACKUP/website_data.sqlite" "$SMOKE_DIR/website_data.sqlite"
-[[ -f "$BACKUP/dashboard-settings.json" ]] && cp -- "$BACKUP/dashboard-settings.json" "$SMOKE_DIR/dashboard-settings.json"
+cp -- "$BACKUP/dashboard-settings.json" "$SMOKE_DIR/dashboard-settings.json"
 SMOKE_PID_FILE="$SMOKE_DIR/server.pid"
 chown -R "$APP_USER:$APP_GROUP" "$SMOKE_DIR"
 chmod 0700 "$SMOKE_DIR"
@@ -222,7 +273,7 @@ log "Smoke-booting release on 127.0.0.1:$SMOKE_PORT (data copies in $SMOKE_DIR, 
 # otherwise stopping the smoke server would run the failure handler in it.
 ( trap - ERR EXIT; set +e
   as_app bash -c "cd '$RELEASE' && echo \$\$ > '$SMOKE_PID_FILE' && exec env \
-    NODE_ENV=production HOST=127.0.0.1 PORT='$SMOKE_PORT' \
+    NODE_ENV=production HEYA_INSTANCE=smoke HOST=127.0.0.1 PORT='$SMOKE_PORT' \
     SQLITE_DB_PATH='$SMOKE_DIR/website_data.sqlite' \
     RENDER_DISK_MOUNT_PATH='$SMOKE_DIR' \
     CAREERS_UPLOAD_DIR='$SMOKE_DIR/uploads/careers' \
@@ -237,6 +288,12 @@ HOME_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.
 log "Smoke boot healthy (/health OK, / 200)"
 stop_smoke
 
+# The new code has now run its startup migrations on the copy. Nothing may
+# have been removed: tables, columns, indexes and rows must all still exist.
+log "Comparing the smoke copy with the backup (schema and row counts)"
+as_app bash -c "cd '$RELEASE' && node scripts/compare-schema.js '$BACKUP/website_data.sqlite' '$SMOKE_DIR/website_data.sqlite'" \
+  || { log "New code changed or removed existing data on the copy; production was not touched."; false; }
+
 # ---- 6. switch code ------------------------------------------------------
 log "Switching $APP_DIR to $SHA"
 SWITCHED=1
@@ -250,6 +307,12 @@ as_pm2 pm2 reload "$PM2_APP_NAME"
 # ---- 8. health check -----------------------------------------------------
 if ! health_ok "$HEALTH_URL" "$HEALTH_TIMEOUT"; then
   log "Health check failed on $HEALTH_URL"
+  false
+fi
+
+log "Checking recorded documents against the pre-deploy baseline"
+if ! as_app bash -c "cd '$APP_DIR' && node scripts/check-storage.js --db '$DATA_DB' --uploads '$UPLOADS_DIR' --baseline '$BACKUP/storage-before.json' --json '$BACKUP/storage-after.json'"; then
+  log "Documents that were present before the deploy are now missing or changed."
   false
 fi
 

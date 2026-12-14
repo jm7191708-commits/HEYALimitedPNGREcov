@@ -16,6 +16,7 @@ import { accountSettingsController } from "./controllers/accountSettingsControll
 import { getBusinessEmail, getEmailConfigStatus, sendCareersMailboxNotification, sendEnquiryEmails } from "./controllers/emailController.js";
 import { careersDb } from "./careers-db.js";
 import { dashboardSettingsStore } from "./dashboard-settings-store.js";
+import { resolveUploadPath } from "./storage.js";
 import { normalizeEmail } from "./applicant-identity.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2506,12 +2507,21 @@ app.patch("/api/admin/careers/applications/:id/phone", requireDashboardAuth, asy
 });
 
 app.get("/api/admin/dashboard/settings", requireDashboardAuth, (_req, res) => {
-  res.json({ ok: true, settings: publicDashboardSettings(dashboardSettingsStore.getDashboardSettings()) });
+  try {
+    res.json({ ok: true, settings: publicDashboardSettings(dashboardSettingsStore.getDashboardSettings()) });
+  } catch (err) {
+    respondWithError(res, err?.statusCode || 500, err?.message || "Dashboard settings are unavailable.");
+  }
 });
 
 app.patch("/api/admin/dashboard/settings", requireDashboardAuth, (req, res) => {
-  const settings = dashboardSettingsStore.updateDashboardSettings(req.body || {});
-  res.json({ ok: true, settings: publicDashboardSettings(settings) });
+  try {
+    const settings = dashboardSettingsStore.updateDashboardSettings(req.body || {});
+    res.json({ ok: true, settings: publicDashboardSettings(settings) });
+  } catch (err) {
+    // Missing/malformed settings file (503) or invalid input: the file on disk is left unchanged.
+    respondWithError(res, err?.statusCode || 400, err?.message || "Dashboard settings could not be saved.");
+  }
 });
 
 const handleMcpProxyRequest = async (req, res) => {
@@ -4007,13 +4017,8 @@ app.get("/api/admin/careers/positions/:positionId/download-zip", requireDashboar
     const safeName = String(applicant.name || applicant.fullName || `applicant-${applicant.id}`).replace(/[^a-z0-9_\-\s]/gi, "").trim().replace(/\s+/g, "-") || `applicant-${applicant.id}`;
     const allFiles = careersDb.getAllFilesForApplication(Number(applicant.id));
     for (const fileRow of allFiles) {
-      const absolutePath = path.join(
-        process.env.CAREERS_UPLOAD_DIR
-          ? path.resolve(process.env.CAREERS_UPLOAD_DIR)
-          : path.join(__dirname, "data", "uploads", "careers"),
-        fileRow.relative_path
-      );
-      if (!fs.existsSync(absolutePath)) continue;
+      const absolutePath = resolveUploadPath(fileRow.relative_path);
+      if (!absolutePath || !fs.existsSync(absolutePath)) continue;
       const ext = path.extname(fileRow.original_name || fileRow.stored_name || "") || "";
       const fieldLabel = String(fileRow.field_name || "file").replace(/[^a-z0-9_\-]/gi, "-");
       archive.file(absolutePath, { name: `${safeName}/${fieldLabel}${ext}` });
@@ -4045,14 +4050,10 @@ app.get("/api/admin/careers/applications/:id/download-zip", requireDashboardAuth
   });
   archive.pipe(res);
 
-  const uploadsRoot = process.env.CAREERS_UPLOAD_DIR
-    ? path.resolve(process.env.CAREERS_UPLOAD_DIR)
-    : path.join(__dirname, "data", "uploads", "careers");
-
   const allFiles = careersDb.getAllFilesForApplication(appId);
   for (const fileRow of allFiles) {
-    const absolutePath = path.join(uploadsRoot, fileRow.relative_path);
-    if (!fs.existsSync(absolutePath)) continue;
+    const absolutePath = resolveUploadPath(fileRow.relative_path);
+    if (!absolutePath || !fs.existsSync(absolutePath)) continue;
     const ext = path.extname(fileRow.original_name || fileRow.stored_name || "") || "";
     const fieldLabel = String(fileRow.field_name || "file").replace(/[^a-z0-9_\-]/gi, "-");
     archive.file(absolutePath, { name: `${safeName}/${fieldLabel}${ext}` });
@@ -4285,9 +4286,6 @@ app.post("/api/admin/careers/positions/:positionId/ai-filter", requireDashboardA
   if (!openaiClient) return respondWithError(res, 503, "OpenAI is not configured. Please set OPENAI_API_KEY.");
 
   const applications = careersDb.listApplicationsForPosition(positionId);
-  const uploadsRoot = process.env.CAREERS_UPLOAD_DIR
-    ? path.resolve(process.env.CAREERS_UPLOAD_DIR)
-    : path.join(__dirname, "data", "uploads", "careers");
 
   const systemPrompt = `You are an AI document completeness checker for HEYA Talent Solutions, a Papua New Guinea recruitment firm. Your job is ONLY to check whether required documents are present and appear complete. You do NOT judge applicant suitability or make hiring decisions.
 
@@ -4322,8 +4320,8 @@ Rules:
     try {
       const allFiles = careersDb.getAllFilesForApplication(Number(applicant.id));
       const filesSummary = allFiles.map(f => {
-        const absolutePath = path.join(uploadsRoot, f.relative_path);
-        const exists = fs.existsSync(absolutePath);
+        const absolutePath = resolveUploadPath(f.relative_path);
+        const exists = Boolean(absolutePath) && fs.existsSync(absolutePath);
         const sizeBytes = exists ? (() => { try { return fs.statSync(absolutePath).size; } catch { return 0; } })() : 0;
         return `- field: ${f.field_name || "unknown"}, name: ${f.original_name || f.stored_name || "unnamed"}, type: ${f.mime_type || "unknown"}, size: ${sizeBytes} bytes, onDisk: ${exists}`;
       }).join("\n");
