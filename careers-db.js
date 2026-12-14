@@ -1573,6 +1573,16 @@ const deleteDashboardNotification = (id) => {
   return current;
 };
 
+const markAllDashboardNotificationsRead = () => {
+  const now = nowIso();
+  const result = db.prepare(`
+    UPDATE career_notifications
+    SET status = 'read', read_at = ?, updated_at = ?
+    WHERE status = 'unread'
+  `).run(now, now);
+  return result.changes;
+};
+
 const deleteNotificationsFor = (relatedType, relatedId) => {
   db.prepare("DELETE FROM career_notifications WHERE related_type = ? AND related_id = ?")
     .run(cleanText(relatedType), String(relatedId));
@@ -1930,6 +1940,16 @@ const mapScreeningFromApplicationRow = (row) => {
   };
 };
 
+// Single source of truth for the brand images shown on a vacancy that has no
+// uploaded company logo / cover photo. Every public view (vacancy cards, detail
+// pages, job modals) and the dashboard read these via displayLogoUrl /
+// displayCoverUrl, so all postings stay on the current HEYA brand. Bump ?v= when
+// the files change so browsers and CDNs drop the cached copy.
+export const JOB_IMAGE_DEFAULTS = Object.freeze({
+  logo: "/imgs/heya-badge.svg?v=20261214",
+  cover: "/imgs/heya-job-cover.svg?v=20261214"
+});
+
 const mapPostingRow = (row) => ({
   id: String(row.id),
   ref: row.reference_code,
@@ -1975,6 +1995,8 @@ const mapPostingRow = (row) => ({
   pipedriveDealId: row.pipedrive_deal_id || null,
   companyLogoUrl: row.company_logo_file_id ? `/api/careers/image/${row.company_logo_file_id}` : null,
   coverPhotoUrl: row.cover_photo_file_id ? `/api/careers/image/${row.cover_photo_file_id}` : null,
+  displayLogoUrl: row.company_logo_file_id ? `/api/careers/image/${row.company_logo_file_id}` : JOB_IMAGE_DEFAULTS.logo,
+  displayCoverUrl: row.cover_photo_file_id ? `/api/careers/image/${row.cover_photo_file_id}` : JOB_IMAGE_DEFAULTS.cover,
   externalLinks: parseJson(row.external_links, []).map((link) => ({
     ...link,
     url: externalHref(link?.url)
@@ -2384,7 +2406,16 @@ const createJobApplication = (jobPostingId, data = {}) => {
     WHERE id = ?
   `).run(cvFileId, coverLetterFileId, idPhotoFileId, nowIso(), applicationId);
 
-  return getAdminApplication(applicationId);
+  const application = getAdminApplication(applicationId);
+  createDashboardNotification({
+    type: "application",
+    title: "New applicant",
+    detail: `${application?.fullName || "A candidate"} applied for ${application?.positionTitle || "a vacancy"}.`,
+    tone: "urgent",
+    relatedType: "application",
+    relatedId: applicationId
+  });
+  return application;
 };
 
 /**
@@ -2504,7 +2535,16 @@ const createTalentPoolSubmission = (data = {}) => {
     WHERE id = ?
   `).run(cvFileId, coverLetterFileId, nowIso(), submissionId);
 
-  return getAdminTalentPoolEntry(submissionId);
+  const entry = getAdminTalentPoolEntry(submissionId);
+  createDashboardNotification({
+    type: "talent-pool",
+    title: "New talent pool CV",
+    detail: `${entry?.fullName || "A jobseeker"} joined the talent pool${entry?.desiredRoles ? ` (${entry.desiredRoles})` : ""}.`,
+    tone: "info",
+    relatedType: "talent-pool",
+    relatedId: submissionId
+  });
+  return entry;
 };
 
 const mapEmployerSubmissionRow = (row) => ({
@@ -4854,18 +4894,9 @@ const createInboxMessage = (data = {}) => {
     `).run(cvFileId, coverLetterFileId, nowIso(), messageId);
   }
 
-  const message = getAdminMessage(messageId);
-  createDashboardNotification({
-    type: "message",
-    title: message.isApplication ? "Application message received" : "Message received",
-    detail: `${message.name} sent ${message.subject || "a dashboard message"}.`,
-    tone: message.isApplication ? "urgent" : "info",
-    relatedType: "message",
-    relatedId: message.id,
-    createdAt: message.receivedAt
-  });
-
-  return message;
+  // Inbox messages are still stored, but no longer raise notifications: applicants,
+  // talent pool CVs and employer requests create their own notifications directly.
+  return getAdminMessage(messageId);
 };
 
 const getAdminMessage = (id) => {
@@ -5403,6 +5434,7 @@ const setApplicationRejectionReason = (applicationId, { rejectionReasonId = null
 
 export const careersDb = {
   maxUploadBytes,
+  jobImageDefaults: JOB_IMAGE_DEFAULTS,
   createEmployerSubmission,
   createJobApplication,
   createTalentPoolSubmission,
@@ -5467,6 +5499,7 @@ export const careersDb = {
   listRecentDashboardNotifications,
   getLatestDashboardNotificationTimestamp,
   markDashboardNotificationRead,
+  markAllDashboardNotificationsRead,
   deleteDashboardNotification,
   listEmployerSubmissionsSince,
   getLatestEmployerSubmissionTimestamp,

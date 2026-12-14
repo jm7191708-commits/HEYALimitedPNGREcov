@@ -163,7 +163,7 @@
         <% jobs.slice(0, 3).forEach((job) => { %>
         <article class="job-card job-card--compact<% if (job.featured) { %> job-card--featured<% } %>"
           data-view-job-card
-          data-job="<%= JSON.stringify({ id: job.id, ref: job.ref, title: job.title, company: job.company, industry: job.industry, location: job.location, type: job.type, level: job.level, salary: job.salary, desc: job.desc, closing: job.closing, description: job.description, responsibilities: job.responsibilities, requirements: job.requirements }) %>"
+          data-job="<%= JSON.stringify({ id: job.id, ref: job.ref, title: job.title, company: job.company, industry: job.industry, location: job.location, type: job.type, level: job.level, salary: job.salary, desc: job.desc, closing: job.closing, description: job.description, responsibilities: job.responsibilities, requirements: job.requirements, displayLogoUrl: job.displayLogoUrl || jobImageDefaults.logo, displayCoverUrl: job.displayCoverUrl || jobImageDefaults.cover }) %>"
         >
           <div class="job-card__hover-layer" aria-hidden="true">
             <span class="job-card__hover-label"><i class="fa-regular fa-hand-pointer"></i>&nbsp;Click to view</span>

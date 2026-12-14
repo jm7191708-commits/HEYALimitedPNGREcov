@@ -5,7 +5,7 @@
     <a class="contact-rail__link" href="https://www.facebook.com/share/1NVafy27Vi/" aria-label="HEYA Talent Solutions Facebook">
       <i class="fa-brands fa-facebook-f" aria-hidden="true"></i>
     </a>
-    <a class="contact-rail__link" href="https://www.linkedin.com/company/heya-stap-strategic-talent-acquisition-partner/" aria-label="HEYA Talent Solutions LinkedIn">
+    <a class="contact-rail__link" href="https://www.linkedin.com/company/145530771" aria-label="HEYA Talent Solutions LinkedIn">
       <i class="fa-brands fa-linkedin-in" aria-hidden="true"></i>
     </a>
     <button class="contact-rail__toggle" type="button" aria-label="Show quick contact links" aria-expanded="true">
@@ -17,7 +17,7 @@
     <div class="container footer__grid">
       <section class="footer__brand">
         <a class="brand brand--footer" href="/" aria-label="HEYA Talent Solutions home">
-          <img class="brand__full-logo" src="/imgs/heya-talent-solutions-logo.jpg?v=20260518" alt="HEYA Talent Solutions - a division of HEYA Limited" width="1000" height="416" loading="lazy" decoding="async" />
+          <%- include('logo', { logoId: 'ftr-logo' }) %>
         </a>
         <p>A division of HEYA Limited and Strategic Talent Acquisition Partner for Papua New Guinea. Connecting talents. Empowering business. Building the future.</p>
       </section>
@@ -40,14 +40,14 @@
         <h2 class="footer__heading">Contact</h2>
         <ul class="footer__list">
           <li><a href="mailto:<%= businessEmail %>"><i class="fa-solid fa-envelope" aria-hidden="true"></i> <%= businessEmail %></a></li>
-          <li><a href="tel:+67571555038"><i class="fa-solid fa-phone" aria-hidden="true"></i> 71555038</a></li>
+          <li><a href="tel:+67572080220"><i class="fa-solid fa-phone" aria-hidden="true"></i> +675 72080220</a></li>
           <li><i class="fa-solid fa-location-dot" aria-hidden="true"></i> Port Moresby, Papua New Guinea</li>
         </ul>
         <div class="footer__socials" aria-label="Social links">
           <a class="footer__social-link" href="https://www.facebook.com/share/1NVafy27Vi/" aria-label="HEYA Talent Solutions Facebook">
             <i class="fa-brands fa-facebook-f" aria-hidden="true"></i>
           </a>
-          <a class="footer__social-link" href="https://www.linkedin.com/company/heya-stap-strategic-talent-acquisition-partner/" aria-label="HEYA Talent Solutions LinkedIn">
+          <a class="footer__social-link" href="https://www.linkedin.com/company/145530771" aria-label="HEYA Talent Solutions LinkedIn">
             <i class="fa-brands fa-linkedin-in" aria-hidden="true"></i>
           </a>
           <a class="footer__social-link" href="mailto:<%= businessEmail %>" aria-label="Email HEYA Talent Solutions">
@@ -69,7 +69,7 @@
         <canvas id="chatbotHeaderCanvas" class="wireframe-canvas" aria-hidden="true"></canvas>
         <div class="chatbot-header__left">
           <div class="chatbot-logo-box">
-            <img src="/imgs/heya-talent-solutions-mark.jpg?v=20260518" alt="HEYA Talent Solutions logo" width="36" height="24">
+            <img src="/imgs/heya-h-mark.svg?v=20261203" alt="HEYA Talent Solutions logo" width="24" height="24">
           </div>
           <div class="chatbot-header__info">
             <span class="chatbot-title">ChatBot Assistant</span>
@@ -87,7 +87,7 @@
       </footer>
     </div>
     <button id="chatbot-toggle" class="chatbot-toggle" aria-label="Toggle Chatbot">
-      <img src="/imgs/heya-talent-solutions-mark.jpg?v=20260518" alt="Glondia Assistant" width="48" height="32">
+      <img src="/imgs/heya-badge.svg?v=20261203" alt="Glondia Assistant" width="32" height="32">
     </button>
   </div>
 
@@ -95,6 +95,6 @@
     window.CHATBOT_CONFIG = <%- JSON.stringify(chatbotConfig) %>;
   </script>
   </div>
-  <script src="/site.js?v=20260524-applysheet" defer></script>
+  <script src="/site.js?v=20261214-jobimages" defer></script>
 </body>
 </html>

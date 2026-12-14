@@ -446,6 +446,21 @@ window.HEYA_API = {
     return this.request(`/api/admin/messages/recent?limit=${encodeURIComponent(limit)}`);
   },
 
+  getMessageCentre() {
+    return this.request("/api/admin/message-centre");
+  },
+
+  getMessageCentreSummary() {
+    return this.request("/api/admin/message-centre/summary");
+  },
+
+  setMessageCentreStatus(source, id, status) {
+    return this.request(`/api/admin/message-centre/${encodeURIComponent(source)}/${encodeURIComponent(id)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status })
+    });
+  },
+
   getNotifications() {
     return this.request("/api/admin/notifications");
   },
@@ -460,6 +475,12 @@ window.HEYA_API = {
 
   markNotificationRead(id) {
     return this.request(`/api/admin/notifications/${encodeURIComponent(id)}/read`, {
+      method: "POST"
+    });
+  },
+
+  markAllNotificationsRead() {
+    return this.request("/api/admin/notifications/read-all", {
       method: "POST"
     });
   },

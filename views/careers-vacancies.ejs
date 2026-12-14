@@ -13,13 +13,14 @@
     return `https://${value.replace(/^\/+/, "")}`;
   };
 
-  const DEFAULT_LOGO   = "/imgs/default-company-logo.png";
-  const DEFAULT_COVER  = "/imgs/default-job-cover.jpg";
-  const FALLBACK_LOGO  = "/imgs/heya-talent-solutions-mark.jpg";
-  const FALLBACK_COVER = "/imgs/heya-talent-solutions-logo.jpg";
+  /* Uploaded image if the job has one, otherwise the current HEYA brand defaults
+     (careers-db.js JOB_IMAGE_DEFAULTS). The same defaults are used as the onerror
+     fallback, so a missing/broken upload can never surface an old logo. */
+  const FALLBACK_LOGO  = jobImageDefaults.logo;
+  const FALLBACK_COVER = jobImageDefaults.cover;
 
-  const logoSrc  = (job) => job.companyLogoUrl || DEFAULT_LOGO;
-  const coverSrc = (job) => job.coverPhotoUrl  || DEFAULT_COVER;
+  const logoSrc  = (job) => job.displayLogoUrl  || job.companyLogoUrl || FALLBACK_LOGO;
+  const coverSrc = (job) => job.displayCoverUrl || job.coverPhotoUrl  || FALLBACK_COVER;
   const toLines  = (str) =>
     String(str || "").split(/\r?\n/).map(s => s.replace(/^[-•*]\s*/, "").trim()).filter(Boolean);
 
@@ -84,7 +85,7 @@
             <%/* Cover photo */%>
             <div class="vac2-card__cover">
               <img src="<%= coverSrc(job) %>" alt="" loading="lazy"
-                   onerror="this.src='<%= FALLBACK_COVER %>'" />
+                   onerror="this.onerror=null;this.src='<%= FALLBACK_COVER %>'" />
             </div>
 
             <div class="vac2-card__body">
@@ -94,7 +95,7 @@
                      src="<%= logoSrc(job) %>"
                      alt="<%= job.company %> logo"
                      loading="lazy"
-                     onerror="this.src='<%= FALLBACK_LOGO %>'" />
+                     onerror="this.onerror=null;this.src='<%= FALLBACK_LOGO %>'" />
               </div>
 
               <%/* Company + Title */%>
@@ -194,7 +195,7 @@
         <%/* Full-width cover photo */%>
         <div class="vac2-detail__cover">
           <img src="<%= jobCover %>" alt="" loading="lazy"
-               onerror="this.src='<%= FALLBACK_COVER %>'" />
+               onerror="this.onerror=null;this.src='<%= FALLBACK_COVER %>'" />
         </div>
 
         <%/* Header: logo + company + title */%>
@@ -203,7 +204,7 @@
                src="<%= jobLogo %>"
                alt="<%= job.company %> logo"
                loading="lazy"
-               onerror="this.src='<%= FALLBACK_LOGO %>'" />
+               onerror="this.onerror=null;this.src='<%= FALLBACK_LOGO %>'" />
           <div>
             <div class="vac2-detail__company"><%= job.company %></div>
             <h2 class="vac2-detail__title" id="vac-title-<%= job.id %>"><%= job.title %></h2>

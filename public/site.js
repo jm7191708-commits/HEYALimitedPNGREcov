@@ -1398,18 +1398,20 @@ document.addEventListener("DOMContentLoaded", () => {
       mTitle.textContent   = job.title   || "";
       mCompany.textContent = job.company || "";
 
-      // Cover photo
-      if (job.coverPhotoUrl) {
-        mCover.style.backgroundImage = `url('${job.coverPhotoUrl}')`;
+      // Cover photo: uploaded image or the server-provided brand default.
+      const coverUrl = job.displayCoverUrl || job.coverPhotoUrl;
+      if (coverUrl) {
+        mCover.style.backgroundImage = `url('${coverUrl}')`;
         mCover.hidden = false;
       } else {
         mCover.style.backgroundImage = "";
         mCover.hidden = true;
       }
 
-      // Company logo
-      if (job.companyLogoUrl) {
-        mLogo.src = job.companyLogoUrl;
+      // Company logo: uploaded image or the server-provided brand default.
+      const logoUrl = job.displayLogoUrl || job.companyLogoUrl;
+      if (logoUrl) {
+        mLogo.src = logoUrl;
         mLogo.alt = (job.company || "") + " logo";
         mLogo.hidden = false;
       } else {

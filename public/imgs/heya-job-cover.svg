@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 600" preserveAspectRatio="xMidYMid slice" role="img" aria-label="HEYA Talent Solutions">
+  <!-- Default job-posting cover. Uses the current HEYA brand (navy / silver / red, same as heya-badge.svg).
+       Shown on every vacancy that has no uploaded cover photo. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1f4f"/><stop offset=".55" stop-color="#0a3a85"/><stop offset="1" stop-color="#0d1f4f"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8e949c"/><stop offset=".45" stop-color="#f5f6f8"/><stop offset="1" stop-color="#9aa0a8"/>
+    </linearGradient>
+    <linearGradient id="s" x1="150" y1="520" x2="700" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8e949c"/><stop offset=".45" stop-color="#f5f6f8"/><stop offset="1" stop-color="#9aa0a8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="600" fill="url(#bg)"/>
+  <g opacity=".07" fill="#fff">
+    <circle cx="1380" cy="90" r="260"/><circle cx="180" cy="560" r="220"/>
+  </g>
+  <path fill="url(#silver)" opacity=".85" d="M0 500C420 430 900 590 1600 470V600H0Z"/>
+  <path fill="#0d1f4f" d="M0 540C460 480 960 610 1600 520V600H0Z"/>
+  <path fill="#c8102e" d="M0 506C420 440 900 598 1600 478C900 584 420 452 0 514Z"/>
+  <!-- H mark (from heya-h-mark.svg), recoloured for a dark background -->
+  <g transform="translate(470 92) scale(.5)">
+    <path fill="#ffffff" d="M210 88H380V180H482V88H650V565H482V400H380V565H210Z"/>
+    <path fill="#ffffff" d="M215 575Q-40 510 380 255Q80 455 215 575Z"/>
+    <path fill="#0d1f4f" d="M110 548Q222 268 732 232Q338 412 110 548Z"/>
+    <path fill="url(#s)" d="M140 528Q245 288 712 240Q330 398 140 528Z"/>
+  </g>
+  <g fill="#ffffff" font-family="'Arial Black', Manrope, Arial, sans-serif" font-weight="900">
+    <text x="850" y="262" font-size="120" textLength="330" lengthAdjust="spacingAndGlyphs">HEYA</text>
+    <text x="852" y="322" font-size="40" textLength="326" lengthAdjust="spacingAndGlyphs">TALENT SOLUTIONS</text>
+  </g>
+  <text x="800" y="400" fill="#dfe3ea" text-anchor="middle" font-family="Manrope, Arial, sans-serif" font-size="26" font-weight="700" letter-spacing="4">TALENT <tspan fill="#c8102e">|</tspan> MOBILIZATION <tspan fill="#c8102e">|</tspan> WORKFORCE <tspan fill="#c8102e">|</tspan> TRAINING</text>
+</svg>

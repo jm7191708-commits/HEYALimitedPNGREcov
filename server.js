@@ -8,6 +8,8 @@ import { fileURLToPath } from "url";
 import fs from "fs";
 import { ZipArchive } from "archiver";
 import OpenAI from "openai";
+import { transformSync as esbuildTransformSync } from "esbuild";
+import { compile as sassCompile } from "sass";
 
 import { dbOps } from "./db.js";
 import { accountSettingsController } from "./controllers/accountSettingsController.js";
@@ -58,6 +60,8 @@ app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
+// Brand fallbacks for vacancy logos/covers, shared by every view that renders a job.
+app.locals.jobImageDefaults = careersDb.jobImageDefaults;
 
 const csv = (value) => String(value || "")
   .split(",")
@@ -111,10 +115,14 @@ app.use(bodyParser.urlencoded({ extended: true, limit: "12mb" }));
 const publicPath = path.join(__dirname, "public");
 app.use(express.static(publicPath));
 
+// Address shown to visitors on the site and by the chatbot. Kept separate from
+// BUSINESS_EMAIL, which SendGrid uses to send and receive enquiry emails.
+const getPublicContactEmail = () => String(process.env.PUBLIC_CONTACT_EMAIL || "info@heya.com.pg").trim();
+
 const render = (res, view, data = {}) => {
   res.render(view, {
     ...data,
-    businessEmail: getBusinessEmail(),
+    businessEmail: getPublicContactEmail(),
     chatbotConfig: {
       apiUrl: getChatbotApiUrl(),
       model: chatbotModel,
@@ -186,7 +194,7 @@ const getChatbotFallbackResponse = (userMessage) => {
   }
 
   if (hasAny("contact", "email", "phone", "call", "location", "address")) {
-    return `You can contact HEYA Talent Solutions by email at ${getBusinessEmail()}, phone at 71555038, or through the Contact page. The team is based in Port Moresby, Papua New Guinea.`;
+    return `You can contact HEYA Talent Solutions by email at ${getPublicContactEmail()}, phone at +675 72080220, or through the Contact page. The team is based in Port Moresby, Papua New Guinea.`;
   }
 
   if (hasAny("industry", "mining", "oil", "gas", "construction", "engineering", "security", "public sector", "government", "private business", "resources", "fifo")) {
@@ -366,7 +374,7 @@ app.get("/health", (_req, res) => {
 const cleanText = (value) => String(value || "").replace(/\s+/g, " ").trim();
 const cleanMultiline = (value) => String(value || "").replace(/[\r\n]+/g, '\n').trim();
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-const missing = (fields, body) => fields.filter((field) => !cleanText(body[field]));
+const missing = (fields, body) => fields.filter((field) => !cleanText(body?.[field]));
 const requestMeta = (req) => ({
   sourcePath: req.get("referer") || req.originalUrl,
   ipAddress: req.ip || req.socket?.remoteAddress || null,
@@ -2021,6 +2029,29 @@ ${text}`
   regexFill(/(?:salary|package|remuneration|pay)\s*[:\-]\s*([^\n\r]{2,80})/i, "salaryRange");
   regexFill(/(?:closing\s+date|deadline|applications\s+close)\s*[:\-]\s*([^\n\r]{2,40})/i, "closingDate");
   regexFill(/(?:contact\s+person|contact|hiring\s+manager)\s*[:\-]\s*([^\n\r]{2,80})/i, "contactPerson");
+
+  // Section fallback: a heading on its own line, followed by its paragraph or bullet points
+  const sectionDefs = [
+    ["description", "about\\s+the\\s+(?:role|position|job)|role\\s+(?:overview|summary)|job\\s+(?:summary|description|purpose)|position\\s+summary", false],
+    ["responsibilities", "key\\s+responsibilities|(?:duties\\s+and\\s+)?responsibilities|duties|what\\s+you['’]ll\\s+do", true],
+    ["requirements", "qualifications(?:\\s+(?:and|&)\\s+experience)?|requirements|skills\\s+(?:and|&)\\s+experience|selection\\s+criteria", true],
+    ["companyDescription", "about\\s+(?:us|the\\s+company|the\\s+organi[sz]ation)|company\\s+(?:overview|profile)", false]
+  ];
+  const hits = [];
+  sectionDefs.forEach(([key, pattern, isList]) => {
+    const re = new RegExp(`^[ \\t]*(?:${pattern})[ \\t]*:?[ \\t]*$`, "gim");
+    const m = re.exec(text);
+    if (m) hits.push({ key, isList, start: m.index, end: m.index + m[0].length });
+  });
+  hits.sort((a, b) => a.start - b.start);
+  hits.forEach((hit, i) => {
+    if (fields[hit.key]) return;
+    const body = text.slice(hit.end, i + 1 < hits.length ? hits[i + 1].start : undefined);
+    const lines = body.split(/\r?\n/)
+      .map((l) => l.replace(/^\s*(?:[•●▪◦‣\-*–]|\d+[.)])\s*/, "").trim())
+      .filter(Boolean);
+    if (lines.length) fields[hit.key] = hit.isList ? lines.join("\n") : lines.join(" ");
+  });
   return fields;
 }
 
@@ -3530,6 +3561,11 @@ app.get("/api/admin/notifications/recent", requireDashboardAuth, (req, res) => {
   });
 });
 
+app.post("/api/admin/notifications/read-all", requireDashboardAuth, (_req, res) => {
+  const updated = careersDb.markAllDashboardNotificationsRead();
+  res.json({ ok: true, updated, summary: careersDb.getDashboardNotificationSummary() });
+});
+
 app.post("/api/admin/notifications/:id/read", requireDashboardAuth, (req, res) => {
   const notification = careersDb.markDashboardNotificationRead(Number(req.params.id));
   if (!notification) {
@@ -3544,6 +3580,181 @@ app.delete("/api/admin/notifications/:id", requireDashboardAuth, (req, res) => {
     return respondWithError(res, 404, "Notification not found.");
   }
   res.json({ ok: true, notification, summary: careersDb.getDashboardNotificationSummary() });
+});
+
+/* ── Messages centre: every incoming form submission in one list ─────────────
+   Reads from where each form already stores its data (no copies, no schema change):
+   inbox (job applications / CV submissions), contact_enquiries, vacancy_enquiries
+   and employer submissions (advertise form, read-only here; managed under Employers). */
+const MESSAGE_CENTRE_SOURCES = ["inbox", "contact", "vacancy", "employer"];
+const enquiryStatusToMessageStatus = (status) => {
+  const value = cleanText(status).toLowerCase();
+  if (value === "archived") return "archived";
+  if (value === "read") return "read";
+  return "unread";
+};
+const isApplicationService = (service) => cleanText(service).toLowerCase() === "job application / cv submission";
+const detailRows = (pairs) => pairs.filter(([, value]) => cleanText(value)).map(([label, value]) => ({ label, value: String(value) }));
+
+const buildMessageCentreItems = () => {
+  const items = [];
+
+  for (const message of careersDb.listInboxMessages({ limit: 500 })) {
+    items.push({
+      key: `inbox:${message.id}`,
+      source: "inbox",
+      id: String(message.id),
+      category: message.kind === "job-application" ? "Job application" : message.kind === "cv-submission" ? "CV submission" : "General message",
+      status: message.status,
+      name: message.name,
+      email: message.email,
+      phone: message.phone,
+      company: "",
+      subject: message.subject || "Message",
+      body: message.body || "",
+      receivedAt: message.receivedAt || message.createdAt,
+      details: detailRows([
+        ["Position", message.positionTitle],
+        ["Service", message.serviceNeeded],
+        ["Location", message.currentLocation],
+        ["Experience", message.yearsExperience],
+        ["Desired roles", message.desiredRoles],
+        ["Industries", message.industries]
+      ]),
+      files: [
+        message.cvFile?.downloadUrl ? { label: "Download CV", url: message.cvFile.downloadUrl } : null,
+        message.coverLetterFile?.downloadUrl ? { label: "Cover letter", url: message.coverLetterFile.downloadUrl } : null
+      ].filter(Boolean),
+      canChangeStatus: true
+    });
+  }
+
+  for (const row of dbOps.getContactEnquiries()) {
+    // Contact-form job applications are already in the inbox list above.
+    if (isApplicationService(row.service_needed)) continue;
+    items.push({
+      key: `contact:${row.id}`,
+      source: "contact",
+      id: String(row.id),
+      category: "Contact enquiry",
+      status: enquiryStatusToMessageStatus(row.status),
+      name: row.full_name,
+      email: row.email,
+      phone: row.phone || "",
+      company: row.company_name || "",
+      subject: row.service_needed ? `Contact enquiry: ${row.service_needed}` : "Contact enquiry",
+      body: row.message || "",
+      receivedAt: row.submitted_at,
+      details: detailRows([["Company", row.company_name], ["Service needed", row.service_needed], ["Page", row.source_path]]),
+      files: [],
+      canChangeStatus: true
+    });
+  }
+
+  for (const row of dbOps.getVacancyEnquiries()) {
+    items.push({
+      key: `vacancy:${row.id}`,
+      source: "vacancy",
+      id: String(row.id),
+      category: "Vacancy enquiry",
+      status: enquiryStatusToMessageStatus(row.status),
+      name: row.full_name,
+      email: row.email,
+      phone: row.phone || "",
+      company: row.company_name || "",
+      subject: `Vacancy enquiry: ${row.job_title}${row.company_name ? ` - ${row.company_name}` : ""}`,
+      body: row.message || "",
+      receivedAt: row.submitted_at,
+      details: detailRows([
+        ["Company", row.company_name], ["Job title", row.job_title], ["Industry", row.industry],
+        ["Vacancies", row.number_of_vacancies], ["Location", row.location], ["Employment type", row.employment_type],
+        ["Package", row.package_interest]
+      ]),
+      files: [],
+      canChangeStatus: true
+    });
+  }
+
+  for (const sub of careersDb.listEmployerSubmissions({ limit: 500 })) {
+    items.push({
+      key: `employer:${sub.id}`,
+      source: "employer",
+      id: String(sub.id),
+      category: "Employer vacancy request",
+      status: cleanText(sub.status).toLowerCase() === "new" ? "unread" : "read",
+      workflowStatus: sub.status,
+      name: sub.fullName,
+      email: sub.email,
+      phone: sub.phone || "",
+      company: sub.companyName || "",
+      subject: `Advertise request: ${sub.jobTitle}${sub.companyName ? ` - ${sub.companyName}` : ""}`,
+      body: sub.message || sub.additionalMessage || sub.jobDescription || "",
+      receivedAt: sub.createdAt,
+      details: detailRows([
+        ["Reference", sub.code], ["Company", sub.companyName], ["Job title", sub.jobTitle],
+        ["Category", sub.jobCategory || sub.industry], ["Vacancies", sub.numberOfVacancies], ["Location", sub.location],
+        ["Employment type", sub.employmentType], ["Package", sub.packageInterest], ["Deadline", sub.applicationDeadline],
+        ["Workflow status", sub.status]
+      ]),
+      files: [],
+      canChangeStatus: false
+    });
+  }
+
+  items.sort((a, b) => String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")));
+  return items;
+};
+
+const summarizeMessageCentre = (items) => ({
+  total: items.filter((item) => item.status !== "archived").length,
+  unread: items.filter((item) => item.status === "unread").length,
+  archived: items.filter((item) => item.status === "archived").length,
+  bySource: Object.fromEntries(MESSAGE_CENTRE_SOURCES.map((source) => [
+    source,
+    items.filter((item) => item.source === source && item.status === "unread").length
+  ]))
+});
+
+app.get("/api/admin/message-centre", requireDashboardAuth, (_req, res) => {
+  const start = Date.now();
+  const items = buildMessageCentreItems();
+  logDashboardTiming("/api/admin/message-centre", start, items.length);
+  res.json({ ok: true, items, summary: summarizeMessageCentre(items) });
+});
+
+app.get("/api/admin/message-centre/summary", requireDashboardAuth, (_req, res) => {
+  res.json({ ok: true, summary: summarizeMessageCentre(buildMessageCentreItems()) });
+});
+
+app.post("/api/admin/message-centre/:source/:id/status", requireDashboardAuth, (req, res) => {
+  const source = cleanText(req.params.source);
+  const id = Number(req.params.id);
+  const status = cleanText(req.body?.status).toLowerCase();
+  if (!["unread", "read", "archived"].includes(status)) {
+    return respondWithError(res, 400, "Status must be unread, read or archived.", ["status"]);
+  }
+  if (!Number.isInteger(id) || id <= 0) {
+    return respondWithError(res, 400, "Invalid message id.");
+  }
+
+  let updated = null;
+  if (source === "inbox") {
+    updated = careersDb.setMessageStatus(id, status);
+  } else if (source === "contact") {
+    updated = dbOps.setContactEnquiryStatus(id, status === "unread" ? "new" : status);
+  } else if (source === "vacancy") {
+    updated = dbOps.setVacancyEnquiryStatus(id, status === "unread" ? "new" : status);
+  } else if (source === "employer") {
+    return respondWithError(res, 400, "Employer vacancy requests are managed from the Employers page.");
+  } else {
+    return respondWithError(res, 404, "Unknown message source.");
+  }
+
+  if (!updated) {
+    return respondWithError(res, 404, "Message not found.");
+  }
+  const items = buildMessageCentreItems();
+  res.json({ ok: true, item: items.find((item) => item.key === `${source}:${id}`) || null, summary: summarizeMessageCentre(items) });
 });
 
 app.get("/api/admin/messages", requireDashboardAuth, (req, res) => {
@@ -4248,35 +4459,119 @@ app.get(/^\/admin-dashboard$/, requireDashboardAuth, (_req, res) => {
   res.redirect(302, "/admin-dashboard/");
 });
 
-app.get(/^\/dashboard\/$/, requireDashboardAuth, (_req, res) => {
-  res.sendFile(path.join(dashboardFrontendPath, "index.html"));
+// ----- Dashboard asset pipeline -----
+// The dashboard is written in JSX. Instead of shipping Babel to the browser (slow: ~6s of
+// in-page compiling), JSX is compiled here once per file change with esbuild and cached.
+const dashboardScriptCache = new Map();
+const compileDashboardScript = (assetPath) => {
+  const { mtimeMs } = fs.statSync(assetPath);
+  const cached = dashboardScriptCache.get(assetPath);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.code;
+  const source = fs.readFileSync(assetPath, "utf8");
+  const { code } = esbuildTransformSync(source, {
+    loader: "jsx",
+    jsx: "transform",
+    target: "es2020",
+    minify: isProduction,
+    sourcefile: path.basename(assetPath)
+  });
+  dashboardScriptCache.set(assetPath, { mtimeMs, code });
+  return code;
+};
+
+// Dashboard styles are written in SCSS (admin-dashboard/frontend/scss) and served as
+// /dashboard-assets/styles.css. Recompiled only when an .scss file changes.
+const dashboardScssDir = path.join(dashboardFrontendPath, "scss");
+let dashboardStylesCache = null;
+const getScssStamp = () => {
+  let latest = 0;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else latest = Math.max(latest, fs.statSync(full).mtimeMs);
+    }
+  };
+  walk(dashboardScssDir);
+  return latest;
+};
+const compileDashboardStyles = () => {
+  const stamp = getScssStamp();
+  if (dashboardStylesCache && dashboardStylesCache.stamp === stamp) return dashboardStylesCache.css;
+  const { css } = sassCompile(path.join(dashboardScssDir, "main.scss"), {
+    style: isProduction ? "compressed" : "expanded"
+  });
+  dashboardStylesCache = { stamp, css };
+  return css;
+};
+// Warm the cache at startup so the first dashboard visit isn't kept waiting.
+setImmediate(() => {
+  try { compileDashboardStyles(); } catch (err) { console.error("[dashboard] SCSS compile failed:", err?.message || err); }
 });
 
-app.get(/^\/admin-dashboard\/$/, requireDashboardAuth, (_req, res) => {
-  res.sendFile(path.join(dashboardFrontendPath, "index.html"));
-});
+// Version tag for dashboard asset URLs: changes whenever any frontend file changes.
+const getDashboardAssetVersion = () => {
+  const hash = crypto.createHash("sha1");
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else hash.update(`${full}:${fs.statSync(full).mtimeMs}`);
+    }
+  };
+  walk(dashboardFrontendPath);
+  return hash.digest("hex").slice(0, 12);
+};
 
-app.get(/^\/dashboard\/.+$/, requireDashboardAuth, (_req, res) => {
-  res.sendFile(path.join(dashboardFrontendPath, "index.html"));
-});
+const sendDashboardIndex = (_req, res) => {
+  const version = getDashboardAssetVersion();
+  const html = fs.readFileSync(path.join(dashboardFrontendPath, "index.html"), "utf8")
+    .replace(/(["'])\/dashboard-assets\/([^"'?]+)(?:\?[^"']*)?\1/g, `$1/dashboard-assets/$2?v=${version}$1`);
+  res.type("text/html").send(html);
+};
 
-app.get(/^\/admin-dashboard\/.+$/, requireDashboardAuth, (_req, res) => {
-  res.sendFile(path.join(dashboardFrontendPath, "index.html"));
-});
+app.get(/^\/dashboard\/$/, requireDashboardAuth, sendDashboardIndex);
+app.get(/^\/admin-dashboard\/$/, requireDashboardAuth, sendDashboardIndex);
+app.get(/^\/dashboard\/.+$/, requireDashboardAuth, sendDashboardIndex);
+app.get(/^\/admin-dashboard\/.+$/, requireDashboardAuth, sendDashboardIndex);
 
 app.use("/dashboard-assets", requireDashboardAuth, (req, res, next) => {
   const relativePath = req.path
     .replace(/^\/dashboard-assets\/?/, "")
     .replace(/^\/+/, "");
+  if (relativePath === "styles.css") {
+    if (req.query.v) {
+      res.set("Cache-Control", "private, max-age=31536000, immutable");
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+    }
+    try {
+      return res.type("text/css").send(compileDashboardStyles());
+    } catch (err) {
+      console.error("[dashboard] SCSS compile failed:", err?.message || err);
+      return res.status(500).type("text/plain").send("Dashboard styles failed to compile.");
+    }
+  }
   const assetPath = safeDashboardFile(dashboardFrontendPath, relativePath);
   if (!assetPath || !fs.existsSync(assetPath) || fs.statSync(assetPath).isDirectory()) {
     return res.status(404).type("text/plain").send("Dashboard asset not found.");
+  }
+  // Versioned URLs (?v=<dashboardAssetVersion>) never change content, so let the browser keep them.
+  if (req.query.v) {
+    res.set("Cache-Control", "private, max-age=31536000, immutable");
+    res.removeHeader("Pragma");
+    res.removeHeader("Expires");
   }
   if (assetPath.endsWith(".css")) {
     return res.type("text/css").send(fs.readFileSync(assetPath, "utf8"));
   }
   if (assetPath.endsWith(".js") || assetPath.endsWith(".jsx")) {
-    return res.type("text/javascript").send(fs.readFileSync(assetPath, "utf8"));
+    try {
+      return res.type("text/javascript").send(compileDashboardScript(assetPath));
+    } catch (err) {
+      console.error(`[dashboard] Failed to compile ${relativePath}:`, err?.message || err);
+      return res.status(500).type("text/plain").send("Dashboard script failed to compile.");
+    }
   }
   return res.sendFile(assetPath);
 });

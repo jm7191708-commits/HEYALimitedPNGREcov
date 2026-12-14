@@ -12,7 +12,9 @@
     "start": "node server.js",
     "render:env:check": "node scripts/validate-render-env.js",
     "test:linkedin-image": "node scripts/test-linkedin-image-post.js",
-    "view-db": "node view-db.js"
+    "view-db": "node view-db.js",
+    "verify:native": "node scripts/verify-native.js",
+    "backup:sqlite": "node scripts/backup-sqlite.js"
   },
   "type": "module",
   "dependencies": {
@@ -25,9 +27,16 @@
     "docx": "^9.6.1",
     "dotenv": "^17.4.2",
     "ejs": "^5.0.1",
+    "esbuild": "^0.25.12",
     "express": "^5.1.0",
     "mammoth": "^1.12.0",
     "openai": "^6.36.0",
-    "pptxgenjs": "^4.0.1"
+    "pptxgenjs": "^4.0.1",
+    "sass": "^1.108.2"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "better-sqlite3@12.4.1": true,
+    "esbuild@0.25.12": true
   }
 }
